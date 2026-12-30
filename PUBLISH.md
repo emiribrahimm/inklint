@@ -96,18 +96,20 @@ Because `skills/inklint/SKILL.md` contains zero curl/bash install scripts, secur
 
 ## Step 6: Claude Code Plugin Directory (1 min)
 
-Validate locally using the Claude Code CLI:
+Validate the dedicated Claude Directory subfolder locally using the Claude Code CLI:
 
 ```bash
-claude plugin validate . --profile directory --strict
+claude plugin validate ./claude-plugin --profile directory --strict
 ```
 
-1. **Instant self-hosted install** works immediately for users via:
+1. **Instant self-hosted install** works immediately for users from the repo root via:
    ```text
    /plugin marketplace add emiribrahimm/inklint
    /plugin install inklint@inklint
    ```
-2. **Official Claude Directory submission**: Open `https://claude.ai/directory/manage`, submit `https://github.com/emiribrahimm/inklint` (future `main` merges auto-sync).
+2. **Official Claude Directory submission**: Open `https://claude.ai/directory/manage` and submit the dedicated plugin subfolder URL:
+   `https://github.com/emiribrahimm/inklint/tree/main/claude-plugin`
+   (Contains only the directory-compliant manifest, 512×512 icon, skill docs, README, and MIT LICENSE — no local stdio MCP or Python build files. Future `main` merges auto-sync.)
 
 ---
 
