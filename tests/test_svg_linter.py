@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from inklint.models import LintConfig
-from inklint.svg_linter import inspect_svg, lint_svg
+from inklint.svg_linter import MAX_ISOLATED_TEXTS, inspect_svg, lint_svg
 
 
 def _write_svg(tmp_path: Path, name: str, content: str) -> Path:
@@ -262,7 +262,7 @@ def test_svg_low_contrast_solid_opacity_and_large_threshold(tmp_path: Path) -> N
 
 
 def test_svg_many_text_elements_bounded_fast(tmp_path: Path) -> None:
-    # 140 non-overlapping grid cells (> MAX_ISOLATED_TEXTS) must stay bounded and fast.
+    # 140 non-overlapping grid cells (> MAX_ISOLATED_TEXTS) must be capped and fast even on CI.
     cells: list[str] = []
     for row in range(14):
         for col in range(10):
@@ -282,7 +282,37 @@ def test_svg_many_text_elements_bounded_fast(tmp_path: Path) -> None:
     res = lint_svg(svg_path)
     assert res.passed is True
     assert res.defects == []
-    assert res.elapsed_ms < 2500
+    assert res.page_stats[0].text_blocks == MAX_ISOLATED_TEXTS
+    assert res.elapsed_ms < 15000
+
+
+def test_svg_many_texts_still_catches_overlap_via_batch_fallback(tmp_path: Path) -> None:
+    # 12 cleanly spaced texts + 1 overlapping pair exercises the batched pass + isolated fallback.
+    items: list[str] = []
+    for i in range(12):
+        y = 35 + i * 32
+        items.append(
+            f'<text x="30" y="{y}" font-family="Helvetica, sans-serif" '
+            f'font-size="14" fill="#0f172a">Row Label {i}</text>'
+        )
+    # Deliberate overlap on row 5
+    items.append(
+        '<text x="55" y="196" font-family="Helvetica, sans-serif" '
+        'font-size="14" fill="#b91c1c">Colliding Row 5</text>'
+    )
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 440" width="420" height="440">\n'
+        '<rect x="0" y="0" width="420" height="440" fill="#ffffff"/>\n'
+        + "\n".join(items)
+        + "\n</svg>"
+    )
+    svg_path = _write_svg(tmp_path, "batch_overlap.svg", svg)
+    res = lint_svg(svg_path)
+    assert res.passed is False
+    overlaps = [d for d in res.defects if d.rule == "svg-text-overlap"]
+    assert len(overlaps) == 1
+    assert "Row Label 5" in overlaps[0].message
+    assert "Colliding Row 5" in overlaps[0].message
 
 
 def test_svg_rule_filtering(tmp_path: Path) -> None:

@@ -74,6 +74,16 @@ _UNIT_TO_PX: dict[str, float] = {
 
 MAX_ISOLATED_TEXTS = 120
 
+_ID_PALETTE_LEVELS: tuple[int, ...] = (18, 54, 90, 126, 162, 198, 234)
+_ID_PALETTE: tuple[tuple[int, int, int], ...] = tuple(
+    (r, g, b)
+    for r in _ID_PALETTE_LEVELS
+    for g in _ID_PALETTE_LEVELS
+    for b in _ID_PALETTE_LEVELS
+)
+_BATCH_TEXT_THRESHOLD = 4
+_BATCH_SAFE_PAD_PX = 8
+
 
 @dataclass(slots=True)
 class _RenderedText:
@@ -609,6 +619,167 @@ def _is_stroke_halo_text(text_el: etree._Element) -> bool:
     return False
 
 
+def _apply_id_color_override(el: etree._Element, rgb: tuple[int, int, int]) -> None:
+    """Force solid opaque ID fill color on a <text> element and its descendants."""
+    color_css = f"rgb({rgb[0]},{rgb[1]},{rgb[2]})"
+    for node in el.iter():
+        if not isinstance(node.tag, str):
+            continue
+        style_map = _parse_style_map(node.get("style"))
+        style_map["fill"] = color_css
+        style_map["fill-opacity"] = "1"
+        style_map["opacity"] = "1"
+        style_map["stroke"] = "none"
+        node.set("style", "; ".join(f"{k}: {v}" for k, v in style_map.items()))
+        node.set("fill", color_css)
+        node.set("fill-opacity", "1")
+        node.set("opacity", "1")
+        node.set("stroke", "none")
+
+
+def _clone_pruned_for_texts(
+    el: etree._Element,
+    keep_text_ids: dict[int, int],
+    color_map: dict[int, tuple[int, int, int]] | None,
+) -> tuple[etree._Element | None, bool]:
+    """Return `(cloned_element, contains_target_text)` keeping only selected texts + ancestors."""
+    if not isinstance(el.tag, str):
+        return None, False
+    name = _local_name(el.tag)
+
+    if name in ("defs", "style"):
+        return copy.deepcopy(el), False
+
+    el_id = id(el)
+    if el_id in keep_text_ids:
+        cloned_text = copy.deepcopy(el)
+        if color_map is not None:
+            idx = keep_text_ids[el_id]
+            _apply_id_color_override(cloned_text, color_map[idx])
+        return cloned_text, True
+
+    if name not in ("svg", "g", "a", "switch"):
+        return None, False
+
+    kept_children: list[etree._Element] = []
+    has_text = False
+    for child in el:
+        cloned_child, child_has_text = _clone_pruned_for_texts(child, keep_text_ids, color_map)
+        if cloned_child is not None:
+            kept_children.append(cloned_child)
+            if child_has_text:
+                has_text = True
+
+    if name != "svg" and not has_text:
+        return None, False
+
+    attrib = dict(el.attrib)
+    if color_map is not None and name != "svg":
+        # Ensure ancestor group opacity doesn't dim ID pixels below the alpha cutoff.
+        attrib.pop("opacity", None)
+        if "style" in attrib:
+            smap = _parse_style_map(attrib["style"])
+            smap.pop("opacity", None)
+            if smap:
+                attrib["style"] = "; ".join(f"{k}: {v}" for k, v in smap.items())
+            else:
+                attrib.pop("style", None)
+
+    cloned_container = etree.Element(
+        el.tag, attrib=attrib, nsmap=el.nsmap if name == "svg" else None
+    )
+    for child in kept_children:
+        cloned_container.append(child)
+    return cloned_container, has_text
+
+
+def _has_filter_ancestor(el: etree._Element) -> bool:
+    cur: etree._Element | None = el
+    while cur is not None:
+        if _get_presentation_prop(cur, "filter") is not None:
+            return True
+        cur = cur.getparent()
+    return False
+
+
+def _extract_color_id_bboxes(
+    id_img: Image.Image,
+    count: int,
+) -> list[tuple[int, int, int, int] | None]:
+    """Scan a color-ID RGBA image in one pass and return core pixel bboxes per index."""
+    w, h = id_img.size
+    a_bytes = id_img.getchannel("A").tobytes()
+    r_bytes = id_img.getchannel("R").tobytes()
+    g_bytes = id_img.getchannel("G").tobytes()
+    b_bytes = id_img.getchannel("B").tobytes()
+
+    min_x = [w] * count
+    min_y = [h] * count
+    max_x = [-1] * count
+    max_y = [-1] * count
+    empty_row = b"\x00" * w
+
+    for y in range(h):
+        row_start = y * w
+        row_a = a_bytes[row_start : row_start + w]
+        if row_a == empty_row:
+            continue
+        row_r = r_bytes[row_start : row_start + w]
+        row_g = g_bytes[row_start : row_start + w]
+        row_b = b_bytes[row_start : row_start + w]
+        for x, a in enumerate(row_a):
+            if a >= 100:
+                cid = (row_r[x] // 36) * 49 + (row_g[x] // 36) * 7 + (row_b[x] // 36)
+                if cid < count:
+                    if x < min_x[cid]:
+                        min_x[cid] = x
+                    if x > max_x[cid]:
+                        max_x[cid] = x
+                    if y < min_y[cid]:
+                        min_y[cid] = y
+                    if y > max_y[cid]:
+                        max_y[cid] = y
+
+    out: list[tuple[int, int, int, int] | None] = []
+    for i in range(count):
+        if max_x[i] >= 0:
+            out.append((min_x[i], min_y[i], max_x[i] + 1, max_y[i] + 1))
+        else:
+            out.append(None)
+    return out
+
+
+def _make_rendered_text(
+    idx: int,
+    el: etree._Element,
+    px_bbox: tuple[int, int, int, int],
+    cropped_rgba: Image.Image,
+    vb_x: float,
+    vb_y: float,
+    sx: float,
+    sy: float,
+) -> _RenderedText:
+    x0, y0, x1, y1 = px_bbox
+    svg_box = BBox(
+        vb_x + x0 / sx,
+        vb_y + y0 / sy,
+        vb_x + x1 / sx,
+        vb_y + y1 / sy,
+    )
+    content = " ".join("".join(el.itertext()).split())
+    return _RenderedText(
+        index=idx,
+        element=el,
+        text=content,
+        bbox_svg=svg_box,
+        bbox_px=px_bbox,
+        image=cropped_rgba,
+        font_size=_parse_font_size(el),
+        is_bold=_is_bold_text(el),
+        is_stroke_halo=_is_stroke_halo_text(el),
+    )
+
+
 def _render_isolated_texts(
     root: etree._Element,
     vb_x: float,
@@ -624,48 +795,118 @@ def _render_isolated_texts(
         return []
 
     if len(text_els) > MAX_ISOLATED_TEXTS:
-        # Uniformly sample up to MAX_ISOLATED_TEXTS so huge SVGs stay fast (<2s).
+        # Uniformly sample up to MAX_ISOLATED_TEXTS so huge SVGs stay bounded.
         step = len(text_els) / MAX_ISOLATED_TEXTS
         text_els = [text_els[int(i * step)] for i in range(MAX_ISOLATED_TEXTS)]
 
-    root_shell = _prepare_canvas_copy(root, vb_x, vb_y, vb_w, vb_h)
-    shared = _extract_shared_resources(root)
     sx = render_w / vb_w
     sy = render_h / vb_h
+    n = len(text_els)
 
-    rendered: list[_RenderedText] = []
-    for idx, el in enumerate(text_els):
-        iso_svg = _build_isolated_text_svg(root_shell, shared, el)
-        img = _rasterize_svg(
-            iso_svg, width_px=render_w, height_px=render_h, resources_dir=resources_dir
-        )
-        px_bbox = img.getbbox()
-        if px_bbox is None:
-            continue
-        x0, y0, x1, y1 = px_bbox
-        if x1 <= x0 or y1 <= y0:
-            continue
-        svg_box = BBox(
-            vb_x + x0 / sx,
-            vb_y + y0 / sy,
-            vb_x + x1 / sx,
-            vb_y + y1 / sy,
-        )
-        content = " ".join("".join(el.itertext()).split())
-        rendered.append(
-            _RenderedText(
-                index=idx,
-                element=el,
-                text=content,
-                bbox_svg=svg_box,
-                bbox_px=px_bbox,
-                image=img.crop(px_bbox),
-                font_size=_parse_font_size(el),
-                is_bold=_is_bold_text(el),
-                is_stroke_halo=_is_stroke_halo_text(el),
+    # Fast 2-pass batched path for SVGs with many text elements:
+    # 1) Render all target texts once with unique solid RGB IDs to find disjoint bboxes.
+    # 2) Render all target texts once with real styles to crop cleanly separated texts.
+    # 3) Fall back to exact per-element isolated renders for any overlapping/adjacent/missing text.
+    need_isolated: set[int]
+    batch_results: dict[int, _RenderedText] = {}
+
+    if n > _BATCH_TEXT_THRESHOLD and n <= len(_ID_PALETTE):
+        keep_ids = {id(el): idx for idx, el in enumerate(text_els)}
+        color_map = {idx: _ID_PALETTE[idx] for idx in range(n)}
+
+        id_svg, _ = _clone_pruned_for_texts(root, keep_ids, color_map=color_map)
+        real_svg, _ = _clone_pruned_for_texts(root, keep_ids, color_map=None)
+
+        if id_svg is not None and real_svg is not None:
+            for svg_doc in (id_svg, real_svg):
+                svg_doc.set("viewBox", f"{vb_x:g} {vb_y:g} {vb_w:g} {vb_h:g}")
+                svg_doc.set("width", f"{vb_w:g}")
+                svg_doc.set("height", f"{vb_h:g}")
+                svg_doc.set("preserveAspectRatio", "none")
+
+            id_img = _rasterize_svg(
+                id_svg, width_px=render_w, height_px=render_h, resources_dir=resources_dir
             )
-        )
-    return rendered
+            real_img = _rasterize_svg(
+                real_svg, width_px=render_w, height_px=render_h, resources_dir=resources_dir
+            )
+            core_boxes = _extract_color_id_bboxes(id_img, n)
+
+            need_isolated = set()
+            safe_boxes: list[tuple[int, int, int, int] | None] = [None] * n
+            for i, cbox in enumerate(core_boxes):
+                if (
+                    cbox is None
+                    or _is_stroke_halo_text(text_els[i])
+                    or _has_filter_ancestor(text_els[i])
+                ):
+                    need_isolated.add(i)
+                    continue
+                safe_boxes[i] = (
+                    max(0, cbox[0] - _BATCH_SAFE_PAD_PX),
+                    max(0, cbox[1] - _BATCH_SAFE_PAD_PX),
+                    min(render_w, cbox[2] + _BATCH_SAFE_PAD_PX),
+                    min(render_h, cbox[3] + _BATCH_SAFE_PAD_PX),
+                )
+
+            # Any pair whose padded boxes touch or overlap gets exact isolated renders.
+            for i in range(n):
+                bi = safe_boxes[i]
+                if bi is None:
+                    continue
+                ix0, iy0, ix1, iy1 = bi
+                for j in range(i + 1, n):
+                    bj = safe_boxes[j]
+                    if bj is None:
+                        continue
+                    if ix0 < bj[2] and bj[0] < ix1 and iy0 < bj[3] and bj[1] < iy1:
+                        need_isolated.add(i)
+                        need_isolated.add(j)
+
+            for i in range(n):
+                if i in need_isolated:
+                    continue
+                sbox = safe_boxes[i]
+                if sbox is None:
+                    need_isolated.add(i)
+                    continue
+                sx0, sy0, sx1, sy1 = sbox
+                region = real_img.crop(sbox)
+                local_bbox = region.getbbox()
+                if local_bbox is None:
+                    continue
+                lx0, ly0, lx1, ly1 = local_bbox
+                px_bbox = (sx0 + lx0, sy0 + ly0, sx0 + lx1, sy0 + ly1)
+                if px_bbox[2] <= px_bbox[0] or px_bbox[3] <= px_bbox[1]:
+                    continue
+                batch_results[i] = _make_rendered_text(
+                    i, text_els[i], px_bbox, region.crop(local_bbox), vb_x, vb_y, sx, sy
+                )
+        else:
+            need_isolated = set(range(n))
+    else:
+        need_isolated = set(range(n))
+
+    if need_isolated:
+        root_shell = _prepare_canvas_copy(root, vb_x, vb_y, vb_w, vb_h)
+        shared = _extract_shared_resources(root)
+        for idx in sorted(need_isolated):
+            el = text_els[idx]
+            iso_svg = _build_isolated_text_svg(root_shell, shared, el)
+            img = _rasterize_svg(
+                iso_svg, width_px=render_w, height_px=render_h, resources_dir=resources_dir
+            )
+            px_bbox = img.getbbox()
+            if px_bbox is None:
+                continue
+            x0, y0, x1, y1 = px_bbox
+            if x1 <= x0 or y1 <= y0:
+                continue
+            batch_results[idx] = _make_rendered_text(
+                idx, el, px_bbox, img.crop(px_bbox), vb_x, vb_y, sx, sy
+            )
+
+    return [batch_results[i] for i in range(n) if i in batch_results]
 
 
 def _detect_text_overlaps(rendered_texts: list[_RenderedText]) -> list[Defect]:
