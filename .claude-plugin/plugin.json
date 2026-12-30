@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "inklint",
+  "displayName": "inklint — Visual Layout Linter",
+  "version": "0.1.0",
+  "description": "Deterministic visual layout QA linter for PDF, SVG, and Matplotlib outputs. Catches text overlaps, edge clipping, orphan headings, sparse trailing pages, whitespace voids, and contrast defects in milliseconds.",
+  "author": {
+    "name": "emiribrahimm",
+    "url": "https://github.com/emiribrahimm/inklint"
+  },
+  "homepage": "https://github.com/emiribrahimm/inklint",
+  "repository": "https://github.com/emiribrahimm/inklint",
+  "license": "MIT",
+  "keywords": [
+    "pdf",
+    "svg",
+    "matplotlib",
+    "linter",
+    "visual-qa",
+    "layout",
+    "typst",
+    "weasyprint",
+    "documents"
+  ],
+  "skills": "./skills",
+  "mcpServers": {
+    "inklint": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "inklint[mcp]",
+        "inklint",
+        "mcp"
+      ]
+    }
+  }
+}

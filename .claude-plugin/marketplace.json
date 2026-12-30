@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "inklint",
+  "version": "0.1.0",
+  "description": "Deterministic visual layout QA linter for AI-generated PDFs, SVGs, and Matplotlib figures.",
+  "owner": {
+    "name": "emiribrahimm",
+    "url": "https://github.com/emiribrahimm/inklint"
+  },
+  "plugins": [
+    {
+      "name": "inklint",
+      "description": "Deterministic visual layout QA linter for PDF, SVG, and Matplotlib outputs (text overlaps, clipped margins, orphan headings, sparse pages, contrast defects).",
+      "author": {
+        "name": "emiribrahimm",
+        "url": "https://github.com/emiribrahimm/inklint"
+      },
+      "category": "development",
+      "source": "./"
+    }
+  ]
+}

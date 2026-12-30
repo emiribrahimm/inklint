@@ -1,0 +1,147 @@
+# inklint
+
+> Deterministic visual layout QA linter for PDF, SVG, and Matplotlib outputs. Detects overlapping text, edge clipping, orphan headings, sparse trailing pages, whitespace voids, low-contrast text, tiny text, SVG viewBox clipping, and Matplotlib legend/label collisions in milliseconds.
+
+## Quick Execution (Zero-Install CLI)
+
+```bash
+uvx inklint check <path...> --json [--crops DIR] [--strict] [--ignore R1,R2] [--only R1,R2] [--pages 1,3-5] [--min-margin PT] [--max-defects N]
+uvx inklint inspect <path> [--page N] [--json]
+uvx inklint rules [--format pdf|svg|matplotlib] [--json]
+uvx --from "inklint[mcp]" inklint mcp
+```
+
+Exit codes: `0` when all checked files pass, `1` when errors (or warnings under `--strict`) are found, `2` on invalid input/CLI error.
+
+## CLI Reference
+
+### `inklint check`
+Lint one or more `.pdf` or `.svg` files.
+- `--json`: Emit machine-readable JSON report to stdout.
+- `--crops DIR`: Render tight PNG crops around each defect into `DIR` for selective visual inspection.
+- `--strict`: Treat warnings as failures (non-zero exit code).
+- `--ignore R1,R2`: Comma-separated rule IDs to skip.
+- `--only R1,R2`: Comma-separated rule IDs to run exclusively.
+- `--pages 1,3-5`: 1-indexed page numbers and inclusive ranges (PDF only).
+- `--min-margin PT`: Minimum safe margin from page edges in points (default `18.0`).
+- `--max-defects N`: Cap reported defects per file (default `50`).
+
+### `inklint inspect`
+Print deterministic layout telemetry (page dimensions, margins, font size distribution, ink coverage, element counts).
+- `--page N`: Inspect a single 1-indexed page (PDF only).
+- `--json`: Emit JSON output.
+
+### `inklint rules`
+List all canonical rules with format, default severity, and description.
+- `--format pdf|svg|matplotlib`: Filter rules by target format.
+- `--json`: Emit JSON output.
+
+### `inklint mcp`
+Start the stdio Model Context Protocol (MCP) server (requires `inklint[mcp]` extra).
+
+## JSON Output Contract
+
+```json
+{
+  "pass": false,
+  "artifact": "report.pdf",
+  "format": "pdf",
+  "pages": 3,
+  "summary": {
+    "total": 1,
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "defects": [
+    {
+      "rule": "edge-clipping",
+      "severity": "error",
+      "page": 1,
+      "message": "Text extends past the right margin.",
+      "hint": "Increase page margins (@page margin), wrap long words/URLs (overflow-wrap: anywhere), or constrain wide tables/elements to 100% width.",
+      "bbox": [584.2, 214.0, 618.5, 226.4],
+      "crop": "/tmp/inklint-qa/p1_1_edge-clipping.png"
+    }
+  ],
+  "page_stats": [
+    {
+      "page": 1,
+      "width": 612.0,
+      "height": 792.0,
+      "text_blocks": 12,
+      "fill_ratio": 0.61,
+      "max_vertical_void_ratio": 0.12,
+      "defect_count": 1
+    }
+  ],
+  "elapsed_ms": 29,
+  "truncated": false
+}
+```
+
+## Python API
+
+Install: `uv add inklint` (or `pip install "inklint[matplotlib]"`).
+
+```python
+from pathlib import Path
+import inklint
+
+config = inklint.LintConfig(
+    fail_on="error",           # or "warning" (--strict)
+    ignore_rules=set(),
+    only_rules=None,
+    min_margin_pt=18.0,
+    crop_dir=Path("/tmp/inklint-qa"),
+    max_defects=50,
+    pages=None,                # e.g. [1, 3, 4, 5]
+)
+
+report = inklint.lint_pdf(path, config=config)
+report = inklint.lint_svg(path, config=config)
+report = inklint.lint_figure(fig, config=config)
+report = inklint.lint_file(path, config=config)
+info   = inklint.inspect_pdf(path, page=None)
+info   = inklint.inspect_svg(path)
+info   = inklint.inspect_file(path, page=None)
+rules  = inklint.list_rules(fmt=None)  # "pdf" | "svg" | "matplotlib" | None
+```
+
+## MCP Server Tools (`inklint[mcp]`)
+
+Start via `uvx --from "inklint[mcp]" inklint mcp` (or `inklint-mcp`). Exposes 3 coarse task tools over `stdio`:
+1. `lint_pdf(path, strict=False, ignore_rules=None, pages=None, include_crops=True, max_crops=4)`: Lint a local PDF file; returns structured JSON plus up to `max_crops` inline red-box cropped PNG images.
+2. `lint_svg(path, strict=False, ignore_rules=None, include_crops=True, max_crops=4)`: Lint a local SVG file; returns structured JSON plus up to `max_crops` inline red-box cropped PNG images.
+3. `inspect_document_layout(path, page=None)`: Inspect structural layout metadata (dimensions, page count, margins, font sizes, element counts, fill and void ratios) for a PDF or SVG.
+
+## Canonical Rules (15)
+
+### PDF (7)
+- `text-overlap`: Overlapping text bounding boxes. Fix: increase line-height/padding or shorten labels.
+- `edge-clipping`: Content within `--min-margin` or outside page bounds. Fix: widen margins (`>= 36pt`) or wrap wide tables/code.
+- `orphan-heading`: Heading at bottom of page without following content. Fix: `break-after: avoid` (CSS) or `sticky: true` (Typst).
+- `sparse-trailing-page`: Final page has minimal ink coverage. Fix: tighten spacing/margins slightly to eliminate trailing stub page.
+- `excessive-whitespace-void`: Large mid-page blank gap. Fix: remove `break-inside: avoid` from large sections/tables.
+- `low-contrast-text`: Text contrast below WCAG AA (`4.5:1`). Fix: use darker ink (`#111827` body, `#4b5563` muted).
+- `tiny-text`: Rendered font size below legibility threshold. Fix: raise minimum font size to `>= 7pt`–`8pt`.
+
+### SVG (5)
+- `svg-missing-viewbox`: Missing `viewBox` attribute on root `<svg>`. Fix: add explicit `viewBox="0 0 W H"`.
+- `svg-viewbox-clipping`: Elements extend outside `viewBox`. Fix: expand `viewBox` or add canvas padding.
+- `svg-text-overlap`: Colliding `<text>` elements. Fix: space out labels or wrap text.
+- `svg-text-shape-collision`: `<text>` collides with borders/lines/shapes. Fix: offset labels or widen containers.
+- `svg-low-contrast`: Low contrast `<text>` against background/container. Fix: darken text or lighten fill (`>= 4.5:1`).
+
+### Matplotlib (3)
+- `mpl-text-overlap`: Overlapping ticks, titles, or annotations. Fix: rotate/thin ticks or enlarge `figsize`.
+- `mpl-canvas-clipping`: Text or artists clipped at figure edge. Fix: `constrained_layout=True` and `bbox_inches="tight"`.
+- `mpl-legend-data-overlap`: Legend obscures plotted data. Fix: place legend outside axes (`bbox_to_anchor`).
+
+## Key Repository Files
+
+- `skills/inklint/SKILL.md`: AAIF Agent Skill definition.
+- `skills/inklint/references/anti-slop-print-guide.md`: Copy-paste CSS `@page`, Typst, Matplotlib, and SVG templates.
+- `.claude-plugin/plugin.json` & `.claude-plugin/marketplace.json`: Claude Code plugin manifests.
+- `.cursor-plugin/plugin.json`: Cursor Marketplace plugin manifest.
+- `server.json`: Official MCP Registry manifest.

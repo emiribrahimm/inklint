@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-manifests:
+    name: Lint & Manifest Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Run ruff check
+        run: uv run ruff check src tests
+
+      - name: Validate JSON plugin and MCP manifests
+        run: |
+          python3 - <<'EOF'
+          import json
+          from pathlib import Path
+
+          manifests = [
+              ".claude-plugin/plugin.json",
+              ".claude-plugin/marketplace.json",
+              ".cursor-plugin/plugin.json",
+              "server.json",
+          ]
+          for path in manifests:
+              data = json.loads(Path(path).read_text(encoding="utf-8"))
+              assert isinstance(data, dict) and data.get("name"), f"Invalid manifest: {path}"
+              print(f"OK: {path}")
+
+          skill_path = Path("skills/inklint/SKILL.md")
+          skill_lines = skill_path.read_text(encoding="utf-8").splitlines()
+          assert skill_lines[0].strip() == "---", "SKILL.md missing YAML frontmatter"
+          assert len(skill_lines) < 250, f"SKILL.md too long ({len(skill_lines)} lines)"
+          print(f"OK: {skill_path} ({len(skill_lines)} lines)")
+          EOF
+
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+  build:
+    name: Build & Smoke Test Wheel
+    runs-on: ubuntu-latest
+    needs: [lint-and-manifests, test]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Smoke test built wheel CLI
+        run: |
+          uvx --from dist/inklint-*.whl inklint --help
+          uvx --from dist/inklint-*.whl inklint rules --json

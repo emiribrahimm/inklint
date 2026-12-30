@@ -1,0 +1,98 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "inklint"
+version = "0.1.0"
+description = "Artifact-agnostic, zero-browser visual-geometry and pagination linter for compiled PDFs, SVGs, and Matplotlib figures."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "emiribrahimm" }]
+requires-python = ">=3.10"
+keywords = [
+    "pdf",
+    "svg",
+    "matplotlib",
+    "linter",
+    "layout",
+    "pagination",
+    "visual-qa",
+    "typst",
+    "latex",
+    "weasyprint",
+    "mcp",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Printing",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = [
+    "pymupdf>=1.24.0",
+    "pillow>=10.0.0",
+    "lxml>=5.0.0",
+    "resvg-py>=0.2.0",
+]
+
+[project.optional-dependencies]
+mcp = [
+    "mcp>=1.2.0",
+]
+matplotlib = [
+    "matplotlib>=3.8.0",
+]
+all = [
+    "mcp>=1.2.0",
+    "matplotlib>=3.8.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+    "matplotlib>=3.8.0",
+    "mcp>=1.2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/emiribrahimm/inklint"
+Repository = "https://github.com/emiribrahimm/inklint"
+Issues = "https://github.com/emiribrahimm/inklint/issues"
+Documentation = "https://github.com/emiribrahimm/inklint#readme"
+
+[project.scripts]
+inklint = "inklint.cli:main"
+inklint-mcp = "inklint.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/inklint"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/uv.lock",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore:builtin type SwigPy.*:DeprecationWarning",
+    "ignore:builtin type swigvarlink.*:DeprecationWarning",
+]
